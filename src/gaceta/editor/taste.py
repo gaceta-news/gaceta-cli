@@ -40,7 +40,8 @@ def kind_label(lang: str, kind: str) -> str:
     return KIND_EMOJI.get(kind) or i18n.t(lang, f"taste.kind.{kind}")
 SIM_FLOOR, SIM_SPAN, SIM_CAP = 0.6, 0.4, 2.0
 AUTHOR_NEG_STEP, AUTHOR_NEG_CAP = 0.5, 1.5
-AUTHOR_POS_STEP, AUTHOR_POS_CAP = 0.3, 1.0
+AUTHOR_POS_STEP, AUTHOR_POS_CAP = 0.3, 1.0  # caps apply per author AND per story total
+AUTHOR_REASONS_MAX = 2  # reason lines shown for author affinity on one story
 
 
 STORY_FULL, STORY_ZERO = 2.0, 7.0    # direct boosts fade inside a week
@@ -200,14 +201,25 @@ def adjustments(conn: sqlite3.Connection, reader_id: str, cfg: dict,
             d = min(AUTHOR_POS_STEP * net, AUTHOR_POS_CAP)
             author_delta[a] = (d, i18n.t(lang, "taste.author_pos", author=a))
     if author_delta and items_by_story:
-        cand_authors = _story_authors(conn, list(items_by_story.keys()))
+        # A story the owner reacted to already carries its own (decaying) direct
+        # boost; letting its own authors boost it again is circular and never
+        # fades for a month — a big, liked, many-author story then pins the
+        # front page long after its news stopped. The total is also capped per
+        # story so author count can't outweigh news value.
+        direct = {sid for sid, kinds in per_story.items() if set(kinds) - {"open"}}
+        cand_authors = _story_authors(conn, [sid for sid in items_by_story
+                                             if sid not in direct])
         for sid, authors in cand_authors.items():
-            seen: set[str] = set()
-            for a in authors:
-                if a in author_delta and a not in seen:
-                    seen.add(a)
-                    d, reason = author_delta[a]
-                    adj.add(sid, d, reason)
+            matched = sorted(((author_delta[a][0], a) for a in set(authors) if a in author_delta),
+                             key=lambda da: (-abs(da[0]), da[1]))
+            if not matched:
+                continue
+            total = sum(d for d, _ in matched)
+            total = max(-AUTHOR_NEG_CAP, min(AUTHOR_POS_CAP, total))
+            if abs(total) < 0.05:
+                continue
+            for i, (_d, a) in enumerate(matched[:AUTHOR_REASONS_MAX]):
+                adj.add(sid, total if i == 0 else 0.0, author_delta[a][1])
 
     # --- similarity transfer
     if items_by_story:

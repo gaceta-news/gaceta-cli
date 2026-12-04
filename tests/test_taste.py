@@ -185,3 +185,56 @@ def test_old_reaction_fades_entirely(env):
     # no boost, no stale reason line: ranking is back to base order
     assert _rank(ed, "B one") > _rank(ed, "A one")
     assert not any("👍" in r for r in _by_title(ed)["B one"][1]["score_reasons"])
+
+
+def _items_by_story(env, ed):
+    return {sid: [dict(r) for r in env.conn.execute(
+        "SELECT item_id FROM story_items WHERE story_id = ?", (sid,))]
+        for sid in ed["stories"]}
+
+
+def test_liked_story_gets_no_author_boost_from_its_own_authors(env):
+    """A liked many-author story must not boost itself through its own bylines:
+    that boost lasted a month and pinned stale stories to the front page."""
+    _fixture(env)
+    ed0 = _build(env)
+    sid_a = _by_title(ed0)["A one"][0]
+    env.conn.execute(
+        "UPDATE items SET author = 'Charlie Columnist' WHERE id IN "
+        "(SELECT item_id FROM story_items WHERE story_id = ?)", (sid_a,))
+    env.conn.commit()
+    _react(env, sid_a, "more", "Test Reader")
+    from gaceta.editor.taste import adjustments
+    adj = adjustments(env.conn, env.cfg["id"], env.cfg, _items_by_story(env, ed0))
+    assert abs(adj.delta[sid_a] - 2.0) < 0.01  # the direct (decaying) boost only
+    assert not any("suele gustarte" in r for r in adj.reasons[sid_a])
+
+
+def test_author_affinity_capped_per_story(env, monkeypatch):
+    """Two liked authors on one candidate add up to AUTHOR_POS_CAP, not 2×cap."""
+    from gaceta.editor import taste
+    from gaceta.editor.taste import AUTHOR_POS_CAP, AUTHOR_REASONS_MAX, adjustments
+    _fixture(env)
+    ed0 = _build(env)
+    sid_a = _by_title(ed0)["A one"][0]
+    sid_b = _by_title(ed0)["B one"][0]
+    sid_c = _by_title(ed0)["C one"][0]
+    env.conn.execute("UPDATE items SET author = 'Xena X' WHERE id IN "
+                     "(SELECT item_id FROM story_items WHERE story_id = ?)", (sid_b,))
+    env.conn.execute("UPDATE items SET author = 'Yuri Y' WHERE id IN "
+                     "(SELECT item_id FROM story_items WHERE story_id = ?)", (sid_c,))
+    a_items = [r[0] for r in env.conn.execute(
+        "SELECT item_id FROM story_items WHERE story_id = ? ORDER BY item_id", (sid_a,))]
+    assert len(a_items) == 2
+    env.conn.execute("UPDATE items SET author = 'Xena X' WHERE id = ?", (a_items[0],))
+    env.conn.execute("UPDATE items SET author = 'Yuri Y' WHERE id = ?", (a_items[1],))
+    env.conn.commit()
+    for _ in range(4):  # each author well past its own cap
+        _react(env, sid_b, "more", "Test Reader")
+        _react(env, sid_c, "more", "Test Reader")
+    def no_model(cfg):
+        raise ValueError("similarity off for this test")
+    monkeypatch.setattr(taste, "model_name", no_model)
+    adj = adjustments(env.conn, env.cfg["id"], env.cfg, _items_by_story(env, ed0))
+    assert abs(adj.delta[sid_a] - AUTHOR_POS_CAP) < 1e-9
+    assert sum("suele gustarte" in r for r in adj.reasons[sid_a]) <= AUTHOR_REASONS_MAX
