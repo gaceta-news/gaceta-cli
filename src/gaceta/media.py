@@ -37,7 +37,7 @@ PAGE_TIMEOUT = 8
 PAGE_MAX_BYTES = 1_500_000
 IMAGE_MAX_BYTES = 3_000_000
 MAX_CONCURRENCY = 4
-ERROR_RETRY_SECONDS = 7 * 86400
+DEFAULT_RETRY_AFTER_DAYS = 7
 
 YOUTUBE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 # a cached file on disk: <sha1(src_url)[:16]>.<ext> (local_name below)
@@ -307,11 +307,17 @@ def free_gb(path) -> float:
 
 def collect_media(conn: sqlite3.Connection, reader_id: str, data_dir: Path, *,
                   days: int = 14, max_fetch: int = 300, min_free_gb: float = 0.0,
+                  retry_after_days: int = DEFAULT_RETRY_AFTER_DAYS,
                   now: int | None = None) -> dict:
     """Fill the media table for the reader's recent items. One network request
     budget of ``max_fetch`` page GETs + image downloads, 4 workers, 1 per host.
     ``min_free_gb`` > 0 skips the whole fetch (one line for the caller to log)
-    when the media dir's filesystem is below that much free space."""
+    when the media dir's filesystem is below that much free space. Negative
+    results expire after ``retry_after_days`` days (0 = retry every run).
+    """
+    if retry_after_days < 0:
+        raise ValueError("retry_after_days must be nonnegative")
+    retry_after = retry_after_days * 86400
     now = int(now if now is not None else time.time())
     cutoff = now - days * 86400
     data_dir = Path(data_dir)
@@ -330,9 +336,9 @@ def collect_media(conn: sqlite3.Connection, reader_id: str, data_dir: Path, *,
         row = existing.get((item_id, kind))
         if row is None:
             return False
-        if row["status"] == "error":
-            age = now - (row["fetched_at"] or 0)
-            return age < ERROR_RETRY_SECONDS
+        if row["status"] in {"error", "none"}:
+            fetched_at = row["fetched_at"]
+            return bool(retry_after and fetched_at is not None and now - fetched_at < retry_after)
         return True
 
     # plan: (item, kind, action) — action is 'thumb' (download), 'page' (GET then
