@@ -40,6 +40,7 @@ import sys
 import tempfile
 import zipfile
 from pathlib import Path
+from typing import NoReturn
 
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG_PATH = ROOT / "packaging" / "catalog.json"
@@ -78,7 +79,7 @@ README_CONTEXTS = {
 }
 
 
-def fail(message: str) -> "NoReturn":  # type: ignore[valid-type]
+def fail(message: str) -> NoReturn:
     print(f"build-packages: {message}", file=sys.stderr)
     raise SystemExit(1)
 
