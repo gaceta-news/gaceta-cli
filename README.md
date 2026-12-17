@@ -321,6 +321,9 @@ where a health check can read it without parsing logs:
   window by mtime — never anything a live edition needs (an unreadable in-window snapshot
   aborts the prune rather than guessing). Prints the count and bytes freed, and drops the
   matching `media` rows so a still-active story re-fetches on the next `gaceta media`.
+  `gaceta media fetch --reader main --retry-after-days N` retries cached media errors and
+  pages without images after N days (default 7; 0 disables the failure cooldown). Only items
+  in the current `--days` fetch window are eligible. RSS feed fetches still retry each ingest.
   `gaceta media [--min-free-gb G]` (default 0 = off) skips fetching new media — one log
   line, exit 0 — when the media filesystem is below G GB free.
 

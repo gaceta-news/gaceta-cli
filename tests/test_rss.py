@@ -149,6 +149,24 @@ def test_ceiling_failure_is_reported_not_fatal():
     assert len(items) == 20 and items[0].title == "Episode 0000"
 
 
+def test_failed_feed_is_fetched_again_on_next_ingest():
+    cfg = {"feeds": [{"id": "example", "url": "https://example.test/feed"}]}
+    attempts = 0
+
+    def fetch_entries(url, max_entries):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError("temporarily unavailable")
+        return _stream_entries(BytesIO(_oversized_feed(1)), max_entries)
+
+    first = RssAdapter(cfg, fetch_entries=fetch_entries, now=lambda: NOW)
+    assert list(first.items()) == [] and first.errors == [("example", "OSError")]
+    second = RssAdapter(cfg, fetch_entries=fetch_entries, now=lambda: NOW)
+    assert [item.title for item in second.items()] == ["Episode 0000"]
+    assert attempts == 2 and not second.errors
+
+
 def test_source_identity_is_the_feed_url_not_the_slug():
     # items is a shared table: the same slug must never alias two different feeds,
     # and two readers pasting the same feed must land on the same rows.
