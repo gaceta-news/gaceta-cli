@@ -183,6 +183,48 @@ def test_collect_media_none_page(tmp_path, monkeypatch):
     assert row["status"] == "none"
 
 
+@pytest.mark.parametrize("failure", ["none", "error"])
+@pytest.mark.parametrize("retry_days", [None, 2, 0])
+def test_collect_media_retries_expired_negative_results(tmp_path, monkeypatch, failure, retry_days):
+    conn = make_db(tmp_path)
+    now = int(time.time())
+    calls = []
+    article = "http://example.com/post/1"
+
+    def unavailable(url, **kw):
+        calls.append(url)
+        if url == article:
+            if failure == "error":
+                raise media_mod.MediaError("temporarily unavailable")
+            return b"<html><head></head></html>"
+        return fake_fetch(url, **kw)
+
+    def recovered(url, **kw):
+        calls.append(url)
+        return fake_fetch(url, **kw)
+
+    def cached():
+        return tuple(conn.execute(
+            "SELECT status, fetched_at FROM media WHERE item_id='feed:post1' AND kind='image'"
+        ).fetchone())
+
+    kwargs = {} if retry_days is None else {"retry_after_days": retry_days}
+    until = now + (7 if retry_days is None else retry_days) * 86400
+    monkeypatch.setattr(media_mod, "_read_url", unavailable)
+    media_mod.collect_media(conn, "r1", tmp_path, now=now, **kwargs)
+    assert article in calls and cached() == (failure, now)
+
+    calls.clear()
+    monkeypatch.setattr(media_mod, "_read_url", recovered)
+    if until > now:
+        assert media_mod.collect_media(conn, "r1", tmp_path, now=until - 1, **kwargs)["planned"] == 0
+        assert calls == [] and cached() == (failure, now)
+    assert media_mod.collect_media(conn, "r1", tmp_path, now=until, **kwargs)["planned"] == 1
+    assert calls == [article, "https://example.com/img/og.png"]
+    assert cached() == ("ok", until)
+    assert media_mod.collect_media(conn, "r1", tmp_path, now=until + 1, **kwargs)["planned"] == 0
+
+
 def test_collect_media_respects_max_fetch(tmp_path, monkeypatch):
     calls = []
 

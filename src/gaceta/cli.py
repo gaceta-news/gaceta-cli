@@ -452,6 +452,10 @@ def cmd_media(args) -> int:
     if not reader:
         print("media fetch needs --reader (or use: gaceta media prune)", file=sys.stderr)
         return 2
+    retry_after_days = args.retry_after_days
+    if retry_after_days < 0:
+        print("--retry-after-days must be nonnegative", file=sys.stderr)
+        return 2
     conn = db.connect(_db_path())
     try:
         db.init(conn)
@@ -459,6 +463,7 @@ def cmd_media(args) -> int:
             conn, reader, config.data_dir(),
             days=args.days, max_fetch=args.max_fetch,
             min_free_gb=getattr(args, "min_free_gb", 0.0) or 0.0,
+            retry_after_days=retry_after_days,
         )
     finally:
         conn.close()
@@ -1150,6 +1155,12 @@ def main(argv=None) -> int:
     pmf.add_argument("--min-free-gb", type=float, default=0.0,
                      help="skip fetching when the media filesystem has less than this "
                           "many GB free (default 0 = off)")
+    for fetch_parser in (pm, pmf):
+        fetch_parser.add_argument(
+            "--retry-after-days", type=int, default=media_mod.DEFAULT_RETRY_AFTER_DAYS,
+            help=f"retry cached media misses and errors after N days "
+                 f"(default {media_mod.DEFAULT_RETRY_AFTER_DAYS}; 0 = no cooldown)",
+        )
     mpr = msub.add_parser("prune", help="delete cached media files no edition in the window references")
     mpr.add_argument("--days", type=int, default=30,
                      help="editions built in the last N days keep their files; older "
